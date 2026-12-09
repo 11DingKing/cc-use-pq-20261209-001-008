@@ -1,6 +1,6 @@
 import {CargoError,code,commitOf,proof,requireCargo} from '../journey/schema.js';
 import {initialCargo,inspectDraft} from '../journey/handoff.js';
-import {cargoDetail,journal,queue,summarize} from '../journey/board.js';
+import {cargoDetail,journal,queue,returnRoutes,summarize} from '../journey/board.js';
 import {stationBalance} from '../journey/reconcile.js';
 import {receiptCsv} from '../journey/receipt.js';
 import {archive} from './persistence.js';
@@ -88,6 +88,9 @@ export async function custody(spec,options={}) {
     },
     cargo(id) {
       return structuredClone(cargoDetail(spec,state,id));
+    },
+    returns(id,at) {
+      return structuredClone(returnRoutes(spec,state,id,at));
     },
     balance(input) {
       return stationBalance(spec,state,input);

@@ -13,9 +13,11 @@ export function setupTrace() {
 }
 
 export function collectTrace() {
+  const log=performance.getEntriesByType('mark').map(mark=>({name:mark.name,at:mark.startTime}));
   return {
     html:performance.getEntriesByType('navigation')[0].transferSize,
-    marks:Object.fromEntries(performance.getEntriesByType('mark').map(mark=>[mark.name,mark.startTime])),
+    marks:log.reduce((found,mark)=>found[mark.name]===undefined ? {...found,[mark.name]:mark.at}:found,{}),
+    markLog:log,
     resources:performance.getEntriesByType('resource').map(entry=>({
       path:new URL(entry.name).pathname,at:entry.startTime,end:entry.responseEnd,
       bytes:entry.transferSize,encoded:entry.encodedBodySize,decoded:entry.decodedBodySize,
@@ -75,4 +77,25 @@ export function analyze(trace,manifest) {
     }
   }
   return {phases,firstShift,tasks:trace.tasks,resources:trace.resources,marks:trace.marks};
+}
+
+export function analyzeWithReturns(trace,manifest) {
+  const core=analyze(trace,manifest);
+  const mark=trace.marks['returns-ready'];
+  const start=trace.marks['returns-request'];
+  if (!Number.isFinite(start) || !Number.isFinite(mark)) throw new Error('缺少阶段标记：returns');
+  const related=trace.resources.filter(item=>item.at>=start && item.at<=mark);
+  const stage={name:'returns',start,end:mark,elapsed:mark-start,
+    transferred:related.reduce((sum,row)=>sum+row.bytes,0),
+    files:related.filter(item=>item.path.startsWith('/assets/')).map(item=>item.path.slice(8)),
+    requests:related.filter(item=>item.path.startsWith('/api/')),
+    blocking:trace.tasks.filter(task=>task.at>=start && task.at<=mark)
+      .reduce((sum,task)=>sum+Math.max(0,task.ms-50),0)};
+  if (!stage.requests.some(item=>item.path.startsWith('/api/returns/') && item.decoded>0)) {
+    throw new Error('缺少真实业务请求：/api/returns');
+  }
+  if (manifest.mode==='split' && !stage.files.some(file=>manifest.assets[file].modules.includes('returns.js'))) {
+    throw new Error('功能脚本未按需加载：returns');
+  }
+  return {...core,phases:[...core.phases,stage]};
 }

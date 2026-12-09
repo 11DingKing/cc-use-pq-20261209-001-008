@@ -2,6 +2,7 @@ const view=`<main>
   <header class="mast">
     <div><p class="brand">货运运营 / 双枢纽</p><h1>货运交接台</h1></div>
     <div class="actions"><button id="scan-open" class="primary" type="button">办理交接</button>
+      <button id="returns-open" type="button">退运核对</button>
       <button id="records-open" type="button">交接凭证</button></div>
   </header>
   <section class="controls" aria-label="查询货件">

@@ -6,18 +6,39 @@ function stationName(stations,id) {
 }
 
 function showCargo(host,record,stations) {
-  const {shipment,position,trail,legs}=record;
+  const {shipment,position,trail,legs,reverse}=record;
   const status=node('p',phaseLabel[position.phase]+' · '+stationName(stations,position.custodian),
-    {id:'detail-current','data-phase':position.phase});
+    {id:'detail-current','data-phase':position.phase,
+      ...(reverse ? {'data-inbound':reverse.inbound.leg,'data-return':reverse.leg}: {})});
+  if (position.held) {
+    status.append(node('span',' · 暂停 '+minuteText(position.held.at)+' 起',
+      {id:'detail-hold','data-reason':position.held.reason}));
+  }
+  if (position.route) {
+    status.append(node('span',' · 待退回 '+stationName(stations,reverse.to)+'（'+reverse.leg+'）',
+      {id:'detail-route'}));
+  }
   const path=listTable(['航段','发到站','接收窗口'],legs.map(leg=>[
     leg.id,stationName(stations,leg.from)+' → '+stationName(stations,leg.to),
     minuteText(leg.arrival)+' 至 '+minuteText(leg.lastReceive),
   ]));
+  const facts=[];
+  if (reverse) {
+    facts.push(node('h3','退运依据',{id:'detail-reverse'}));
+    facts.push(listTable(['项目','依据','实际办理'], [
+      ['原入站',reverse.inbound.leg+' · '+stationName(stations,reverse.inbound.station)+' → '+
+        stationName(stations,reverse.inbound.stationTo),
+        reverse.inbound.number ? reverse.inbound.number+' · '+minuteText(reverse.inbound.at):'—'],
+      ['退回航段',reverse.leg+' · '+stationName(stations,reverse.from)+' → '+
+        stationName(stations,reverse.to),
+        reverse.received ? reverse.received.number+' · '+minuteText(reverse.received.at):'待退回接收'],
+    ]));
+  }
   const rows=trail.map(item=>[item.number,actionLabel[item.action],
     phaseLabel[item.now],minuteText(item.at),item.reason || '—']);
   host.replaceChildren(node('h3',shipment.title),
     node('p',shipment.barcode+' · '+kindLabel[shipment.kind]+' · '+shipment.pieces+' 箱 · '+shipment.ref),
-    status,path,node('h3','已确认流转'),rows.length ? listTable(['凭证','动作','阶段','时刻','原因'],rows) :
+    status,path,...facts,node('h3','已确认流转'),rows.length ? listTable(['凭证','动作','阶段','时刻','原因'],rows) :
       node('p','暂无已确认交接'));
 }
 

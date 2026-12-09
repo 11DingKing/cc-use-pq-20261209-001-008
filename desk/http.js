@@ -88,6 +88,10 @@ export async function launch(directory,{port=0,extra=0,filename,writer,delay}={}
       json(response,200,options(spec));
     } else if (path.startsWith('/api/cargo/')) {
       json(response,200,ledger.cargo(path.slice('/api/cargo/'.length)));
+    } else if (path.startsWith('/api/returns/')) {
+      const at=url.searchParams.get('at');
+      json(response,200,ledger.returns(path.slice('/api/returns/'.length),
+        at===null ? undefined : Number(at)));
     } else if (path==='/api/balance') {
       json(response,200,ledger.balance({
         station:url.searchParams.get('station'),first:Number(url.searchParams.get('first') ?? 0),

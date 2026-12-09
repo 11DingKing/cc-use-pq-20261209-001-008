@@ -50,17 +50,20 @@ export function proofId(value) {
 }
 
 export const kinds=Object.freeze(['standard','cool','priority']);
-export const actions=Object.freeze(['load','receive','hold','release']);
-export const phases=Object.freeze(['waiting','airborne','arrived','held','finished']);
-export const reasons=Object.freeze(['damage','document','cleared']);
+export const actions=Object.freeze(['load','receive','hold','release','return']);
+export const phases=Object.freeze(['waiting','airborne','arrived','held','returning','finished']);
+export const reasons=Object.freeze(['damage','document','cleared','approved']);
 
 function selection(row) {
-  fields(row,['barcode','action','reason'],'扫描项');
+  fields(row,['barcode','action','reason','leg'],'扫描项');
   requireCargo(actions.includes(row.action),'INPUT','未知交接动作');
   const reason=row.reason ?? '';
+  const leg=row.leg ?? '';
   requireCargo(row.action==='hold' ? ['damage','document'].includes(reason) :
-    row.action==='release' ? reason==='cleared' : reason==='','INPUT','动作与交接原因不匹配');
-  return {barcode:scanCode(row.barcode),action:row.action,reason};
+    row.action==='return' ? reason==='approved' && /^[a-z][a-z0-9-]{0,47}$/.test(leg) :
+    row.action==='release' ? reason==='cleared' : reason==='','INPUT','动作、交接原因或退运航段不匹配');
+  requireCargo(row.action==='return' || leg==='','INPUT','只有退运动作可以指定航段');
+  return {barcode:scanCode(row.barcode),action:row.action,reason,...(leg ? {leg}: {})};
 }
 
 export function draftOf(input) {

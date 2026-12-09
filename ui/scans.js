@@ -4,7 +4,8 @@ import {localStore,readPending,savePending} from './pending.js';
 
 function resultRows(report) {
   const rows=report.events.map(item=>[item.barcode,actionLabel[item.action],
-    phaseLabel[item.before.phase]+' → '+phaseLabel[item.after.phase],item.leg]);
+    phaseLabel[item.before.phase]+' → '+phaseLabel[item.after.phase],
+    item.route ? item.leg+' → '+item.route : item.leg]);
   if (report.failures?.length) {
     for (const item of report.failures) rows.push([item.barcode,'待核对',item.message,'—']);
   }
@@ -25,11 +26,17 @@ export function openScans(host,context) {
   if ([...station.options].some(item=>item.value===(saved?.station ?? context.station))) {
     station.value=saved?.station ?? context.station;
   }
+  const preload=context.preload;
   const clock=node('input','',{id:'work-minute',type:'number',min:0,max:10080,value:saved?.at ?? 60});
   const stamp=node('span',minuteText(Number(clock.value)),{id:'work-time'});
   const barcode=node('input','',{id:'barcode',maxlength:24,autocomplete:'off',placeholder:'例如 C10001'});
   const action=select('work-action',Object.entries(actionLabel).map(([id,label])=>({id,label})));
-  const reason=select('work-reason',[{id:'damage',label:'包装破损'},{id:'document',label:'单据待查'}]);
+  const reason=select('work-reason',[{id:'damage',label:'包装破损'},{id:'document',label:'单据待查'},
+    {id:'approved',label:'货主确认退回 · 场务批准'}]);
+  const route=select('work-leg',[{id:'',label:'选择批准退回航段'}]);
+  const routeField=node('label','批准退回航段');
+  routeField.append(route);
+  routeField.hidden=true;
   const add=button('加入草稿',addItem,{id:'scan-add'});
   const preview=button('核对交接',review,{id:'preview',class:'primary'});
   const confirm=button('确认整组交接',submit,{id:'confirm',class:'primary'});
@@ -44,16 +51,31 @@ export function openScans(host,context) {
   let ended=false;
   let invalid=false;
 
+  if (preload && !saved) {
+    clock.value=preload.at;
+    action.value='return';
+    const id=preload.line.leg;
+    route.append(node('option',id+' · 退至 '+preload.route.inbound.station,{value:id}));
+    route.value=id;
+    station.value=preload.station;
+    lines=[{barcode:preload.line.barcode,action:'return',reason:'approved',leg:id}];
+    invalid=false;
+    feedback.textContent='已带入退运草稿，原入站依据 '+preload.route.inbound.leg+
+      ' 仍保留，请核对后确认';
+  }
+
   function snapshot() {
     return {station:station.value,at:clock.valueAsNumber,lines:structuredClone(lines)};
   }
 
   function buttons() {
     if (ended) return;
-    for (const input of [station,clock,barcode,action,add,...selection.querySelectorAll('button')]) {
+    for (const input of [station,clock,barcode,action,add,route,...selection.querySelectorAll('button')]) {
       input.disabled=busy;
     }
-    reason.disabled=busy || action.value!=='hold';
+    reason.disabled=busy || !['hold','return'].includes(action.value);
+    routeField.hidden=action.value!=='return';
+    route.disabled=busy || action.value!=='return';
     preview.disabled=busy || !lines.length || invalid;
     confirm.disabled=busy || !ready || invalid;
   }
@@ -91,9 +113,22 @@ export function openScans(host,context) {
       feedback.textContent=lines.length>=16?'同组最多十六票':'该标签已在草稿中';
       return;
     }
+    if (action.value==='return') {
+      if (!route.value) {
+        feedback.textContent='请先选择批准退回的航段';
+        return;
+      }
+      lines.push({barcode:normalized,action:'return',reason:'approved',leg:route.value});
+      barcode.value='';
+      reason.value='damage';
+      edit();
+      barcode.focus();
+      return;
+    }
     const value=action.value==='hold' ? reason.value : action.value==='release' ? 'cleared' : '';
     lines.push({barcode:normalized,action:action.value,reason:value});
     barcode.value='';
+    if (action.value==='hold') reason.value='damage';
     edit();
     barcode.focus();
   }
@@ -158,8 +193,8 @@ export function openScans(host,context) {
   }
 
   holder.append(label('负责站点',station),label('UTC 业务分钟',clock),stamp);
-  host.replaceChildren(holder,label('货件扫码',barcode),label('动作',action),label('暂停原因',reason),add,
-    selection,preview,confirm,feedback,panel);
+  host.replaceChildren(holder,label('货件扫码',barcode),label('动作',action),label('暂停或退回原因',reason),
+    routeField,add,selection,preview,confirm,feedback,panel);
   station.addEventListener('change',edit);
   clock.addEventListener('input',edit);
   action.addEventListener('change',buttons);

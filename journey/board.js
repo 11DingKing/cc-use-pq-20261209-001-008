@@ -3,7 +3,7 @@ import {code,integer,kinds,phases,requireCargo} from './schema.js';
 import {effectiveLeg} from './handoff.js';
 
 function counters() {
-  return {waiting:0,airborne:0,arrived:0,held:0,finished:0};
+  return {waiting:0,airborne:0,arrived:0,held:0,returning:0,finished:0};
 }
 
 export function options(spec) {
@@ -35,7 +35,7 @@ export function queue(spec,state,query={}) {
   for (const row of state.rows.values()) {
     const item=spec.shipments.get(row.id);
     const leg=effectiveLeg(spec,row);
-    const pending=row.phase==='airborne' ? leg.to : row.custodian;
+    const pending=row.phase==='airborne' || row.phase==='returning' ? leg.to : row.custodian;
     const result={id:row.id,barcode:item.barcode,title:item.title,kind:item.kind,
       pieces:item.pieces,phase:row.phase,leg:leg.id,pending,revision:row.revision};
     if (!matches(result,kind,phase,station,normalized)) continue;
@@ -44,6 +44,45 @@ export function queue(spec,state,query={}) {
   }
   rows.sort((a,b)=>a.id.localeCompare(b.id));
   return {revision:state.revision,rows,stats};
+}
+
+function availableRoutes(spec,shipment,row) {
+  const inbound=spec.legs.get(shipment.legs[row.index-1]);
+  return [...spec.legs.values()].filter(route=>route.from===row.custodian && route.to===inbound.from &&
+    route.kinds.includes(shipment.kind));
+}
+
+function cargoId(spec,value) {
+  if (typeof value==='string' && /^C\d{5}$/i.test(value)) {
+    const key=spec.scans.get(value.toUpperCase());
+    requireCargo(key,'UNKNOWN_LABEL','找不到该扫码标签',404);
+    return key;
+  }
+  return code(value,'货单编号');
+}
+
+export function returnRoutes(spec,state,id,at) {
+  const key=cargoId(spec,id);
+  const shipment=spec.shipments.get(key);
+  requireCargo(shipment,'UNKNOWN_CARGO','该票货单不存在',404);
+  const row=state.rows.get(key);
+  if (at!==undefined) integer(at,0,10080,'退运核对时刻');
+  requireCargo(row.phase==='held' && row.held.from==='arrived','PHASE','只有暂缓续程的货件可以退回',409);
+  const inbound=spec.legs.get(shipment.legs[row.index-1]);
+  if (at===undefined) {
+    return {id:row.id,phase:row.phase,barcode:shipment.barcode,station:row.custodian,
+      shipment:{title:shipment.title,kind:shipment.kind,pieces:shipment.pieces},
+      inbound:{leg:inbound.id,station:inbound.from,heldSince:row.held.at},
+      routes:availableRoutes(spec,shipment,row).map(route=>({...route,handoff:true}))};
+  }
+  const routes=availableRoutes(spec,shipment,row)
+    .map(route=>({...route,handoff:at>=route.open && at<=route.closes}));
+  return {
+    id:row.id,phase:row.phase,barcode:shipment.barcode,station:row.custodian,at,
+    shipment:{title:shipment.title,kind:shipment.kind,pieces:shipment.pieces},
+    inbound:{leg:inbound.id,station:inbound.from,heldSince:row.held.at},
+    routes,
+  };
 }
 
 export function cargoDetail(spec,state,id) {
@@ -57,8 +96,22 @@ export function cargoDetail(spec,state,id) {
     const {before,after,...facts}=selected;
     editions.push({number:report.number,...facts,was:before.phase,now:after.phase,revision:after.revision});
   }
+  const legs=shipment.legs.map(key=>spec.legs.get(key));
+  const current=effectiveLeg(spec,row);
+  let reverse=null;
+  if (row.route) {
+    const route=spec.legs.get(row.route.leg);
+    const inbound=spec.legs.get(shipment.legs[row.route.inbound.index]);
+    const inboundReceipt=editions.find(item=>item.action==='receive' && item.leg===inbound.id);
+    const returnReceipt=editions.find(item=>item.action==='receive' && item.leg===row.route.leg);
+    reverse={leg:route.id,from:route.from,to:route.to,open:route.open,closes:route.closes,
+      inbound:{leg:inbound.id,station:inbound.from,stationTo:inbound.to,
+        ...(inboundReceipt ? {number:inboundReceipt.number,at:inboundReceipt.at}: {})},
+      ...(returnReceipt ? {received:{number:returnReceipt.number,station:route.to,at:returnReceipt.at}} : {})};
+  }
   return {shipment,position:row,trail:editions,globalRevision:state.revision,
-    legs:shipment.legs.map(key=>spec.legs.get(key))};
+    legs:[...legs,...(legs.some(leg=>leg.id===current.id) ? [] : [current])],
+    ...(reverse ? {reverse} : {})};
 }
 
 export function journal(spec,state,station,limit) {

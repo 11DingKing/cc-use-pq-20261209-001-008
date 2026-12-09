@@ -108,6 +108,12 @@ test('实际构建对比分清浏览器入口、功能块和样式文件大小',
   const directory=await workspace(t);
   const full=await assemble(join(directory,'full'),'full');
   const split=await assemble(join(directory,'split'));
+  const splitModules=Object.values(split.assets).flatMap(item=>item.modules ?? []);
+  const fullModules=Object.values(full.assets).flatMap(item=>item.modules ?? []);
+  assert.ok(fullModules.includes('returns.js'));
+  assert.ok(splitModules.includes('returns.js'));
+  assert.ok(!split.initial.flatMap(file=>split.assets[file].modules).includes('returns.js'));
+  assert.ok(!split.initial.flatMap(file=>split.assets[file].modules).includes('scans.js'));
   assert.ok(split.initialGzip<full.initialGzip);
   assert.notEqual(full.id,split.id);
   const reachable=staticClosure(split.entry,split.assets);
@@ -149,6 +155,12 @@ test('当前会话恢复待确认请求，关账后删除暂存且容忍浏览�
   const pending={requestId:'kept',draft,proof:'a'.repeat(64)};
   savePending(storage,draft,pending);
   assert.deepEqual(readPending(storage),{...draft,pending});
+  const ret={station:'lux',at:660,lines:[{barcode:'C10001',action:'return',reason:'approved',leg:'return-18'}]};
+  savePending(storage,ret,pending);
+  assert.deepEqual(readPending(storage),{...ret,pending});
+  savePending(storage,{station:'lux',at:660,lines:[{barcode:'C10001',action:'return',
+    reason:'approved'}]},null);
+  assert.equal(readPending(storage),null);
   savePending(storage,{...draft,lines:[]},null);
   assert.equal(readPending(storage),null);
   const blocked={getItem(){throw new Error('disabled');},setItem(){throw new Error('disabled');}};
@@ -195,4 +207,42 @@ test('实测报告检查阶段资源，发布对照要求同等业务字节',()=
   assert.deepEqual(compare(pair,experiments).map(row=>row.splitBytes),[2200,2200]);
   experiments[1].api[0].bytes++;
   assert.throws(()=>compare(pair,experiments),{code:'ERR_ASSERTION'});
+});
+
+test('真实 HTTP 可核对暂停货件的退回路线并拒绝非暂缓续程货件',async t=>{
+  const {desk}=await service(t);
+  const send={station:'cgo',at:60,lines:[{barcode:'C10001',action:'load'}]};
+  const prepared=await (await post(desk,'/api/preview',send)).json();
+  await post(desk,'/api/confirm',{requestId:'s1',draft:send,proof:prepared.proof});
+  const arrived={station:'lux',at:600,lines:[{barcode:'C10001',action:'receive'}]};
+  const second=await (await post(desk,'/api/preview',arrived)).json();
+  await post(desk,'/api/confirm',{requestId:'s2',draft:arrived,proof:second.proof});
+  const missing=await fetch(desk.url+'/api/returns/C10001?at=660');
+  assert.equal(missing.status,409);
+  assert.equal((await missing.json()).code,'PHASE');
+  const held={station:'lux',at:640,lines:[{barcode:'C10001',action:'hold',reason:'damage'}]};
+  const third=await (await post(desk,'/api/preview',held)).json();
+  await post(desk,'/api/confirm',{requestId:'s3',draft:held,proof:third.proof});
+  const open=await (await fetch(desk.url+'/api/returns/C10001?at=660')).json();
+  assert.equal(open.inbound.leg,'west-21');
+  assert.equal(open.inbound.heldSince,640);
+  assert.equal(open.shipment.title,'测量仪器箱');
+  assert.deepEqual(open.routes.map(route=>[route.id,route.handoff]),[['return-18',true]]);
+  assert.deepEqual(open.routes[0].kinds,['cool','priority','standard']);
+  const early=await (await fetch(desk.url+'/api/returns/C10001?at=640')).json();
+  assert.deepEqual(early.routes.map(route=>route.handoff),[false]);
+  const late=await (await fetch(desk.url+'/api/returns/C10001?at=756')).json();
+  assert.deepEqual(late.routes.map(route=>route.handoff),[false]);
+  const latest=await (await fetch(desk.url+'/api/returns/C10001')).json();
+  assert.equal(latest.at,undefined);
+  assert.deepEqual(latest.routes.map(route=>route.handoff),[true]);
+  const invalid=await fetch(desk.url+'/api/returns/C10001?at=10081');
+  assert.equal(invalid.status,400);
+  assert.equal((await invalid.json()).code,'INPUT');
+  const unknown=await fetch(desk.url+'/api/returns/C19999?at=660');
+  assert.equal(unknown.status,404);
+  const direct=await fetch(desk.url+'/api/returns/lot-002?at=660');
+  assert.equal(direct.status,409);
+  assert.equal((await direct.json()).code,'PHASE');
+  assert.equal(desk.ledger.state().revision,3);
 });

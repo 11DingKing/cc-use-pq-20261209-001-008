@@ -9,7 +9,7 @@ import {demoNetwork} from '../journey/demo.js';
 import {proof} from '../journey/schema.js';
 
 const demo=demoNetwork();
-const line=(barcode,action='load',reason='')=>({barcode,action,reason});
+const line=(barcode,action='load',reason='',leg)=>({barcode,action,reason,...(leg?{leg}:{})});
 const group=(station,at,...lines)=>({station,at,lines});
 const outgoing=(...ids)=>group('cgo',60,...ids.map(id=>line(id)));
 
@@ -163,4 +163,26 @@ test('站点对账区分区间动作量和当前逾期货态',async()=>{
   assert.equal(destination.receiptCount,0);
   assert.deepEqual(destination.overdue,[{id:'airborne',tickets:1,pieces:4}]);
   assert.throws(()=>desk.balance({station:'lux',first:99,last:30}),{code:'INPUT'});
+});
+
+test('退回与原解封并行时只有实际确认的一条继续，旧解封草稿可辨失效',async t=>{
+  const filename=await disk(t);
+  const desk=await custody(demo,{filename});
+  await desk.commit(command(desk,'send',outgoing('C10001')));
+  await desk.commit(command(desk,'receive',group('lux',600,line('C10001','receive'))));
+  await desk.commit(command(desk,'pause',group('lux',640,line('C10001','hold','damage'))));
+  const routes=desk.returns('C10001',660);
+  assert.deepEqual(routes.routes.map(route=>[route.id,route.handoff]),[['return-18',true]]);
+  assert.deepEqual(desk.returns('C10001',640).routes.map(route=>route.handoff),[false]);
+  const release=command(desk,'release-crew',group('lux',660,line('C10001','release','cleared')));
+  const back=command(desk,'return-crew',group('lux',660,
+    line('C10001','return','approved','return-18')));
+  const order=await Promise.allSettled([desk.commit(back),desk.commit(release)]);
+  assert.equal(order[0].status,'fulfilled');
+  assert.equal(order[0].value.events[0].after.phase,'returning');
+  assert.equal(order[1].reason.code,'DRAFT_CHANGED');
+  assert.equal(order[1].reason.detail.failures[0].code,'PHASE');
+  assert.equal(desk.cargo('lot-001').position.phase,'returning');
+  await assert.rejects(desk.commit(release),{code:'DRAFT_CHANGED'});
+  assert.equal((await desk.journal('lux',20)).find(row=>row.number===order[0].value.number).count,1);
 });

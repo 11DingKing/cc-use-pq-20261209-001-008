@@ -7,6 +7,7 @@ const status=document.querySelector('#queue-status');
 const sheet=document.querySelector('#side');
 const scanOpen=document.querySelector('#scan-open');
 const recordsOpen=document.querySelector('#records-open');
+const returnOpen=document.querySelector('#returns-open');
 let filters;
 let inFlight;
 let generation=0;
@@ -38,7 +39,8 @@ function render(data) {
   if (!data.rows.length) cards.append(node('p','没有匹配货件'));
   list.replaceChildren(cards);
   list.dataset.revision=data.revision;
-  status.textContent='共 '+data.rows.length+' 票，待装机 '+data.stats.waiting+' 票，暂停 '+data.stats.held+' 票';
+  status.textContent='共 '+data.rows.length+' 票，待装机 '+data.stats.waiting+' 票，暂停 '+data.stats.held+
+    ' 票，退运待发 '+data.stats.returning+' 票';
 }
 
 async function refresh() {
@@ -70,11 +72,12 @@ function hide() {
   else if (restoreFocus) scanOpen.focus();
 }
 
-async function panel(kind,trigger,id) {
+async function panel(kind,trigger,id,preload=null) {
   hide();
-  restoreFocus=trigger;
+  restoreFocus=trigger ?? scanOpen;
   const turn=generation;
-  const heading=node('h2',kind==='work'?'办理交接':kind==='detail'?'货件流转':'交接凭证',{id:'panel-title'});
+  const titles={work:'办理交接',detail:'货件流转',records:'交接凭证',returns:'退运核对'};
+  const heading=node('h2',titles[kind],{id:'panel-title'});
   const anchor=node('div','',{class:'panel-bar'});
   anchor.append(heading,button('关闭',hide,{id:'dismiss'}));
   const body=node('div');
@@ -84,11 +87,14 @@ async function panel(kind,trigger,id) {
   sheet.dataset.mode='loading';
   performance.mark(kind+'-request');
   try {
-    const feature=kind==='work' ? await import('./scans.js') : await import('./evidence.js');
+    const feature=kind==='work' ? await import('./scans.js') :
+      kind==='returns' ? await import('./returns.js') : await import('./evidence.js');
     if (turn!==generation) return;
-    const context={filters,id,refresh,station:document.querySelector('#station').value};
+    const context={filters,id,refresh,station:document.querySelector('#station').value,
+      preload,draftReturn:(line,scene)=>openDrafted(line,scene)};
     dispose=kind==='work' ? feature.openScans(body,context) :
-      kind==='detail' ? feature.openDetail(body,context) : feature.openRecords(body,context);
+      kind==='detail' ? feature.openDetail(body,context) :
+      kind==='returns' ? await feature.openReturns(body,context) : feature.openRecords(body,context);
     sheet.dataset.mode=kind;
     performance.mark(kind+'-ready');
   } catch (error) {
@@ -96,6 +102,9 @@ async function panel(kind,trigger,id) {
   }
 }
 
+async function openDrafted(line,scene) {
+  await panel('work',returnOpen,null,{line,route:{inbound:{leg:''}},station:scene.station,at:scene.at});
+}
 async function start() {
   try {
     filters=await api('/api/options');
@@ -103,13 +112,15 @@ async function start() {
     await refresh();
     scanOpen.disabled=false;
     recordsOpen.disabled=false;
+    returnOpen.disabled=false;
   } catch (error) {
     status.textContent=error.message;
   }
 }
 
-scanOpen.disabled=recordsOpen.disabled=true;
+scanOpen.disabled=recordsOpen.disabled=returnOpen.disabled=true;
 scanOpen.addEventListener('click',event=>panel('work',event.currentTarget));
+returnOpen.addEventListener('click',event=>panel('returns',event.currentTarget));
 recordsOpen.addEventListener('click',event=>panel('records',event.currentTarget));
 sheet.addEventListener('cancel',event=>{event.preventDefault();hide();});
 form.addEventListener('submit',event=>{event.preventDefault();void refresh();});

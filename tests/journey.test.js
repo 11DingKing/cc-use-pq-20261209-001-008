@@ -4,7 +4,7 @@ import {network} from '../journey/network.js';
 import {demoNetwork} from '../journey/demo.js';
 import {commitOf,draftOf,scanCode} from '../journey/schema.js';
 import {advance,effectiveLeg,initialCargo,inspectDraft} from '../journey/handoff.js';
-import {cargoDetail,journal,queue} from '../journey/board.js';
+import {cargoDetail,journal,queue,returnRoutes} from '../journey/board.js';
 
 const spec=demoNetwork();
 const scan=(barcode,action,reason='')=>({barcode,action,reason});
@@ -22,7 +22,6 @@ function mutable() {
   return {stations:structuredClone([...spec.stations.values()]),
     legs:structuredClone([...spec.legs.values()]),cargo:structuredClone([...spec.shipments.values()])};
 }
-
 test('目录校验真实连接、货型限制和静态标签冲突',()=>{
   const nonMatching=mutable();
   nonMatching.cargo[0].legs=['east-07','west-21'];
@@ -170,4 +169,60 @@ test('装机改变负责站点筛选，查询同一身份不会把人次重复�
   assert.equal(detail.position.custodian,'west-21');
   assert.deepEqual(journal(spec,state,'lux',20),[]);
   assert.throws(()=>queue(spec,state,{kind:'other'}),{code:'FILTER'});
+});
+
+test('中转暂停只能按批准且适货、在窗口内的退回航段转为退运待发',()=>{
+  let rows=follow(60,'cgo',initialCargo(spec),scan('C10001','load'));
+  rows=follow(600,'lux',rows,scan('C10001','receive'));
+  rows=follow(640,'lux',rows,scan('C10001','hold','damage'));
+  const held=rows.get('lot-001');
+  assert.deepEqual(held.held,{from:'arrived',reason:'damage',at:640});
+  const early=inspectDraft(spec,rows,work(640,'lux',{barcode:'C10001',action:'return',reason:'approved',leg:'return-18'}));
+  assert.equal(early.ready,false);
+  assert.deepEqual(early.failures[0].detail,{first:650,last:755});
+  const late=inspectDraft(spec,rows,work(756,'lux',{barcode:'C10001',action:'return',reason:'approved',leg:'return-18'}));
+  assert.equal(late.failures[0].code,'WINDOW');
+  const wrongWay=inspectDraft(spec,rows,work(660,'lux',{barcode:'C10001',action:'return',reason:'approved',leg:'east-07'}));
+  assert.equal(wrongWay.failures[0].code,'RETURN_ROUTE');
+  assert.equal(wrongWay.failures[0].detail.required,'cgo');
+  assert.equal(inspectDraft(spec,rows,work(660,'cgo',{barcode:'C10001',action:'return',reason:'approved',leg:'return-18'}))
+    .failures[0].code,'OTHER_STATION');
+  const confirmed=follow(660,'lux',rows,{barcode:'C10001',action:'return',reason:'approved',leg:'return-18'});
+  assert.equal(confirmed.get('lot-001').phase,'returning');
+  assert.equal(confirmed.get('lot-001').held,null);
+  assert.deepEqual(confirmed.get('lot-001').route,{
+    id:'return-18',from:'lux',to:'cgo',open:650,closes:755,arrival:1390,lastReceive:1460,
+    kinds:['cool','priority','standard'],leg:'return-18',
+    inbound:{leg:'west-21',index:0,station:'cgo'},
+  });
+  assert.equal(effectiveLeg(spec,confirmed.get('lot-001')).id,'return-18');
+  const stillHeld=inspectDraft(spec,rows,work(660,'lux',scan('C10001','release','cleared')));
+  assert.equal(stillHeld.ready,true);
+  const unreleased=inspectDraft(spec,confirmed,work(660,'lux',scan('C10001','release','cleared')));
+  assert.equal(unreleased.failures[0].code,'PHASE');
+  const queueRow=queue(spec,{rows:confirmed,revision:4,editions:new Map()},{station:'cgo',phase:'returning'});
+  assert.deepEqual(queueRow.rows.map(row=>[row.leg,row.pending]),[['return-18','cgo']]);
+  assert.equal(queue(spec,{rows:confirmed,revision:4,editions:new Map()},{station:'lux'})
+    .rows.some(row=>row.id==='lot-001'),false);
+});
+
+test('退回路线只接受能回到原入站依据的航段',()=>{
+  const decoy={...spec.legs.get('return-18'),id:'return-77',kinds:['cool']};
+  const wider={...spec,legs:new Map([...spec.legs,['return-77',decoy]])};
+  let rows=follow(60,'cgo',initialCargo(spec),scan('C10001','load'));
+  rows=follow(600,'lux',rows,scan('C10001','receive'));
+  rows=follow(640,'lux',rows,scan('C10001','hold','document'));
+  const view=returnRoutes(wider,{rows,revision:3,editions:new Map()},'C10001',700);
+  assert.equal(view.inbound.leg,'west-21');
+  assert.equal(view.inbound.station,'cgo');
+  assert.deepEqual(view.routes.map(route=>[route.id,route.handoff]),[['return-18',true]]);
+  const early=returnRoutes(wider,{rows,revision:3,editions:new Map()},'C10001',640);
+  assert.equal(early.routes[0].handoff,false);
+  const outbound=inspectDraft(wider,rows,work(640,'lux',
+    {barcode:'C10001',action:'return',reason:'approved',leg:'return-77'}));
+  assert.equal(outbound.failures[0].code,'RETURN_ROUTE');
+  const direct=inspectDraft(spec,rows,work(640,'cgo',scan('C10001','hold','damage')));
+  assert.equal(direct.ready,false);
+  assert.throws(()=>inspectDraft(spec,rows,work(660,'lux',
+    {barcode:'C10001',action:'return',reason:'damage',leg:'return-18'})),{code:'INPUT'});
 });
